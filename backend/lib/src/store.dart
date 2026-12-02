@@ -130,17 +130,20 @@ class PiwibusStore {
     required List<_NearbyPlaceLabel> nearbyPlaceLabels,
     required StatePersistence persistence,
     required Map<String, String> bootstrapAdminEnvironment,
+    Duration databaseProbeCacheDuration = _defaultDatabaseProbeCacheDuration,
   }) : _lines = lines,
        _lineDataVersion = lineDataVersion,
        _nearbyPlaceLabels = nearbyPlaceLabels,
        _persistence = persistence,
-       _bootstrapAdminEnvironment = bootstrapAdminEnvironment;
+       _bootstrapAdminEnvironment = bootstrapAdminEnvironment,
+       _databaseProbeCacheDuration = databaseProbeCacheDuration;
 
   final List<JsonMap> _lines;
   final String _lineDataVersion;
   final List<_NearbyPlaceLabel> _nearbyPlaceLabels;
   final StatePersistence _persistence;
   final Map<String, String> _bootstrapAdminEnvironment;
+  final Duration _databaseProbeCacheDuration;
   // Authenticated sessions are intentionally persistent: the user remains
   // connected until an explicit logout. These limits only clean up anonymous
   // sessions that never became attached to an account.
@@ -167,7 +170,9 @@ class PiwibusStore {
   static const Duration _passwordResetCodeLifetime = Duration(minutes: 15);
   static const int _passwordResetMaxAttempts = 5;
   static const int _maxNameLength = 120;
-  static const Duration _databaseProbeCacheDuration = Duration(seconds: 1);
+  static const Duration _defaultDatabaseProbeCacheDuration = Duration(
+    seconds: 1,
+  );
   static const int _maxEmailLength = 254;
   static const int _maxPhoneLength = 32;
   static const int _maxPasswordLength = 256;
@@ -492,12 +497,27 @@ class PiwibusStore {
       backendDir: backendDir,
       stateFile: stateFile,
     );
+    final hasRedis =
+        (Platform.environment['PIWIBUS_REDIS_URL'] ??
+                Platform.environment['REDIS_URL'] ??
+                '')
+            .trim()
+            .isNotEmpty;
+    final probeCacheSeconds = int.tryParse(
+      Platform.environment['PIWIBUS_DB_PROBE_CACHE_SECONDS']?.trim() ?? '',
+    );
+    final databaseProbeCacheDuration = Duration(
+      seconds: (probeCacheSeconds != null && probeCacheSeconds > 0)
+          ? probeCacheSeconds
+          : (hasRedis ? 10 : 5),
+    );
     final store = PiwibusStore._(
       lines: catalog.lines,
       lineDataVersion: catalog.lineDataVersion,
       nearbyPlaceLabels: nearbyPlaceLabels,
       persistence: persistence,
       bootstrapAdminEnvironment: Platform.environment,
+      databaseProbeCacheDuration: databaseProbeCacheDuration,
     );
     await store._loadOrSeedState(seedStateFile);
     return store;
@@ -861,7 +881,9 @@ class PiwibusStore {
   }
 
   Future<void> _reloadStateFromPersistence() async {
-    final persisted = await _persistence.loadState();
+    final persisted = _state.isEmpty
+        ? await _persistence.loadState()
+        : await _persistence.loadChangedState(_state);
     if (persisted == null) return;
     _state = _normalizeState(persisted);
     _enforceNoDefaultAdminPassword();

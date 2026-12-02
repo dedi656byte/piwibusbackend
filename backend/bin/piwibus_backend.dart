@@ -91,15 +91,26 @@ Future<void> main(List<String> args) async {
   Timer? externalChangeReconcileTimer;
   Timer? presenceSyncTimer;
   StreamSubscription<void>? presenceChangeSubscription;
+  StreamSubscription<int>? outboxLocalWakeupSubscription;
+  StreamSubscription<void>? outboxRemotePushWakeupSubscription;
   if (redis != null && store.isDatabaseBacked) {
+    final redisOutboxPollInterval = _durationFromEnvSeconds(
+      'PIWIBUS_REDIS_OUTBOX_POLL_SECONDS',
+      RedisOutboxRelay.defaultPollInterval,
+    );
     redisOutboxRelay = RedisOutboxRelay(
       store: store,
       redis: redis,
       logger: logger,
       onPublished: metrics.outboxEventPublished,
       onFailure: metrics.outboxEventFailed,
+      pollInterval: redisOutboxPollInterval,
     )..start();
-    externalChangeReconcileTimer = Timer.periodic(const Duration(seconds: 10), (
+    final externalReconcileInterval = _durationFromEnvSeconds(
+      'PIWIBUS_EXTERNAL_RECONCILE_SECONDS',
+      const Duration(seconds: 60),
+    );
+    externalChangeReconcileTimer = Timer.periodic(externalReconcileInterval, (
       _,
     ) async {
       try {
@@ -150,6 +161,10 @@ Future<void> main(List<String> args) async {
     logger: logger,
   );
   if (redis != null && store.isDatabaseBacked) {
+    final pushOutboxPollInterval = _durationFromEnvSeconds(
+      'PIWIBUS_PUSH_OUTBOX_POLL_SECONDS',
+      PushOutboxWorker.defaultPollInterval,
+    );
     pushOutboxWorker = PushOutboxWorker(
       store: store,
       pushNotifications: pushNotifications,
@@ -157,7 +172,15 @@ Future<void> main(List<String> args) async {
       workerId: 'push:${redis.instanceId}',
       onDelivered: metrics.pushEventDelivered,
       onFailure: metrics.pushEventFailed,
+      pollInterval: pushOutboxPollInterval,
     )..start();
+    outboxLocalWakeupSubscription = store.sharedChanges.listen((_) {
+      redisOutboxRelay?.wakeUp();
+      pushOutboxWorker?.wakeUp();
+    });
+    outboxRemotePushWakeupSubscription = redis.remoteChanges.listen((_) {
+      pushOutboxWorker?.wakeUp();
+    });
   }
   final mapTileClient = http.Client();
   final rateLimiter = RateLimiter(
@@ -1417,6 +1440,8 @@ Future<void> main(List<String> args) async {
     externalChangeReconcileTimer?.cancel();
     presenceSyncTimer?.cancel();
     await presenceChangeSubscription?.cancel();
+    await outboxLocalWakeupSubscription?.cancel();
+    await outboxRemotePushWakeupSubscription?.cancel();
     try {
       await server.close(force: false).timeout(const Duration(seconds: 10));
     } on TimeoutException {

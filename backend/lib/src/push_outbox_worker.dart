@@ -13,9 +13,10 @@ class PushOutboxWorker {
     required this.workerId,
     this.onDelivered,
     this.onFailure,
-  });
+    Duration pollInterval = defaultPollInterval,
+  }) : _pollInterval = pollInterval;
 
-  static const Duration _pollInterval = Duration(seconds: 2);
+  static const Duration defaultPollInterval = Duration(seconds: 30);
   static const Duration _leaseDuration = Duration(minutes: 2);
   static const int _batchSize = 20;
 
@@ -25,9 +26,11 @@ class PushOutboxWorker {
   final String workerId;
   final void Function()? onDelivered;
   final void Function()? onFailure;
+  final Duration _pollInterval;
 
   Timer? _timer;
   Future<void>? _drainInFlight;
+  bool _drainAgain = false;
   bool _closed = false;
 
   void start() {
@@ -37,8 +40,18 @@ class PushOutboxWorker {
     _startDrain();
   }
 
+  void wakeUp() {
+    if (_closed) return;
+    if (_drainInFlight != null) {
+      _drainAgain = true;
+      return;
+    }
+    _startDrain();
+  }
+
   Future<void> close() async {
     _closed = true;
+    _drainAgain = false;
     _timer?.cancel();
     _timer = null;
     await _drainInFlight;
@@ -51,6 +64,10 @@ class PushOutboxWorker {
     unawaited(
       drain.whenComplete(() {
         if (identical(_drainInFlight, drain)) _drainInFlight = null;
+        if (_drainAgain && !_closed) {
+          _drainAgain = false;
+          _startDrain();
+        }
       }),
     );
   }

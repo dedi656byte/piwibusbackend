@@ -69,6 +69,10 @@ abstract class StatePersistence {
 
   Future<Map<String, dynamic>?> loadState();
 
+  Future<Map<String, dynamic>?> loadChangedState(
+    Map<String, dynamic> currentState,
+  ) => loadState();
+
   Future<void> saveState(Map<String, dynamic> state);
 
   Future<void> checkReady() async {}
@@ -250,10 +254,20 @@ class PostgresStatePersistence extends StatePersistence {
   String? _lastActivityFingerprint;
   String? _lastTripLocationsFingerprint;
   int _loadedRevision = 0;
+  Map<String, int> _loadedSectionRevisions = <String, int>{};
 
   static const String _stateId = 'default';
   static const int _defaultMaxConnectionCount = 10;
   static const Duration _slowOperationLogThreshold = Duration(seconds: 1);
+  static const List<String> _allSectionKeys = <String>[
+    'users',
+    'sessions',
+    'trips',
+    'reports',
+    'pushTokens',
+    'activity',
+    'messageConversations',
+  ];
 
   @override
   String get name =>
@@ -303,59 +317,57 @@ class PostgresStatePersistence extends StatePersistence {
     if (!_outboxEnabled) return const <StateOutboxEvent>[];
     final boundedLimit = limit.clamp(1, 200).toInt();
     final leaseSeconds = lease.inSeconds.clamp(1, 300).toInt();
-    return _withConnectionRetry((connection) {
-      return connection.runTx((session) async {
-        final result = await session.execute(
-          Sql.named('''
-            WITH candidates AS (
-              SELECT event_id
-              FROM piwibus_outbox
-              WHERE event_type = @event_type
-                AND available_at <= now()
-                AND (
-                  status = 'pending'
-                  OR (status = 'processing' AND lease_until <= now())
-                )
-              ORDER BY created_at, event_id
-              FOR UPDATE SKIP LOCKED
-              LIMIT @limit
-            )
-            UPDATE piwibus_outbox AS events
-            SET status = 'processing',
-                attempts = events.attempts + 1,
-                lease_owner = @worker_id,
-                lease_until = now() + make_interval(secs => @lease_seconds)
-            FROM candidates
-            WHERE events.event_id = candidates.event_id
-            RETURNING
-              events.event_id, events.event_type, events.payload,
-              events.attempts
-          '''),
-          parameters: <String, Object?>{
-            'event_type': type,
-            'limit': boundedLimit,
-            'worker_id': workerId,
-            'lease_seconds': leaseSeconds,
-          },
-        );
-        return result
-            .map((row) {
-              final values = row.toColumnMap();
-              final rawPayload = values['payload'];
-              final payload = rawPayload is Map
-                  ? Map<String, dynamic>.from(rawPayload)
-                  : rawPayload is String
-                  ? _jsonMapOrNull(rawPayload) ?? <String, dynamic>{}
-                  : <String, dynamic>{};
-              return StateOutboxEvent(
-                id: _text(values['event_id']),
-                type: _text(values['event_type']),
-                payload: payload,
-                attempts: _int(values['attempts']),
-              );
-            })
-            .toList(growable: false);
-      });
+    return _withConnectionRetry((connection) async {
+      final result = await connection.execute(
+        Sql.named('''
+          WITH candidates AS (
+            SELECT event_id
+            FROM piwibus_outbox
+            WHERE event_type = @event_type
+              AND available_at <= now()
+              AND (
+                status = 'pending'
+                OR (status = 'processing' AND lease_until <= now())
+              )
+            ORDER BY created_at, event_id
+            FOR UPDATE SKIP LOCKED
+            LIMIT @limit
+          )
+          UPDATE piwibus_outbox AS events
+          SET status = 'processing',
+              attempts = events.attempts + 1,
+              lease_owner = @worker_id,
+              lease_until = now() + make_interval(secs => @lease_seconds)
+          FROM candidates
+          WHERE events.event_id = candidates.event_id
+          RETURNING
+            events.event_id, events.event_type, events.payload,
+            events.attempts
+        '''),
+        parameters: <String, Object?>{
+          'event_type': type,
+          'limit': boundedLimit,
+          'worker_id': workerId,
+          'lease_seconds': leaseSeconds,
+        },
+      );
+      return result
+          .map((row) {
+            final values = row.toColumnMap();
+            final rawPayload = values['payload'];
+            final payload = rawPayload is Map
+                ? Map<String, dynamic>.from(rawPayload)
+                : rawPayload is String
+                ? _jsonMapOrNull(rawPayload) ?? <String, dynamic>{}
+                : <String, dynamic>{};
+            return StateOutboxEvent(
+              id: _text(values['event_id']),
+              type: _text(values['event_type']),
+              payload: payload,
+              attempts: _int(values['attempts']),
+            );
+          })
+          .toList(growable: false);
     });
   }
 
@@ -468,308 +480,151 @@ class PostgresStatePersistence extends StatePersistence {
     return persistence;
   }
 
+  bool _isSectionDirty(
+    String key,
+    Map<String, int> remoteSectionRevisions,
+    Map<String, dynamic> currentState,
+  ) {
+    if (!currentState.containsKey(key)) return true;
+    final remoteRevision = remoteSectionRevisions[key];
+    if (remoteRevision == null) return true;
+    return remoteRevision > (_loadedSectionRevisions[key] ?? 0);
+  }
+
+  @override
+  Future<Map<String, dynamic>?> loadChangedState(
+    Map<String, dynamic> currentState,
+  ) {
+    return _withConnectionRetry((connection) async {
+      final meta = await _readMetaOn(connection);
+      if (meta.revision == _loadedRevision) return null;
+
+      final reloadUsers = _isSectionDirty(
+        'users',
+        meta.sectionRevisions,
+        currentState,
+      );
+      final reloadSessions = _isSectionDirty(
+        'sessions',
+        meta.sectionRevisions,
+        currentState,
+      );
+      final reloadTrips = _isSectionDirty(
+        'trips',
+        meta.sectionRevisions,
+        currentState,
+      );
+      final reloadReports = _isSectionDirty(
+        'reports',
+        meta.sectionRevisions,
+        currentState,
+      );
+      final reloadPushTokens = _isSectionDirty(
+        'pushTokens',
+        meta.sectionRevisions,
+        currentState,
+      );
+      final reloadActivity = _isSectionDirty(
+        'activity',
+        meta.sectionRevisions,
+        currentState,
+      );
+      final reloadMessageConversations = _isSectionDirty(
+        'messageConversations',
+        meta.sectionRevisions,
+        currentState,
+      );
+
+      final nextState = Map<String, dynamic>.from(currentState);
+      final List<Map<String, dynamic>> users;
+      if (reloadUsers) {
+        users = await _loadUsersOn(connection);
+        nextState['users'] = users;
+      } else {
+        users = _mapList(currentState['users']);
+      }
+
+      if (reloadSessions) {
+        final publicUsersById = <String, Map<String, dynamic>>{
+          for (final user in users) _text(user['id']): _publicUser(user),
+        };
+        nextState['sessions'] = await _loadSessionsOn(
+          connection,
+          publicUsersById,
+        );
+      } else if (reloadUsers) {
+        final publicUsersById = <String, Map<String, dynamic>>{
+          for (final user in users) _text(user['id']): _publicUser(user),
+        };
+        final existingSessions = _sessionMap(currentState['sessions']);
+        nextState['sessions'] = existingSessions.map((sessionId, session) {
+          final updatedSession = Map<String, dynamic>.from(session);
+          final currentUser = updatedSession['currentUser'];
+          if (currentUser is Map) {
+            final userId = _text(currentUser['id']);
+            if (userId.isNotEmpty) {
+              updatedSession['currentUser'] = publicUsersById[userId];
+            }
+          }
+          return MapEntry(sessionId, updatedSession);
+        });
+      }
+
+      if (reloadTrips) {
+        nextState['trips'] = await _loadTripsOn(connection);
+      }
+      if (reloadReports) {
+        nextState['reports'] = await _loadReportsOn(connection);
+      }
+      if (reloadPushTokens) {
+        nextState['pushTokens'] = await _loadPushTokensOn(connection);
+      }
+      if (reloadActivity) {
+        nextState['activity'] = await _loadActivityOn(connection);
+      }
+      if (reloadMessageConversations) {
+        nextState['messageConversations'] = await _loadMessageConversationsOn(
+          connection,
+        );
+      }
+
+      _loadedRevision = meta.revision;
+      _loadedSectionRevisions = meta.sectionRevisions;
+      _refreshFingerprintsFromState(
+        nextState,
+        batch: StateMutationBatch(
+          users: reloadUsers,
+          sessions: reloadSessions,
+          trips: reloadTrips,
+          reports: reloadReports,
+          pushTokens: reloadPushTokens,
+          activity: reloadActivity,
+          messageConversations: reloadMessageConversations,
+        ),
+      );
+      return nextState;
+    });
+  }
+
   @override
   Future<Map<String, dynamic>?> loadState() {
     return _withConnectionRetry((connection) async {
-      _loadedRevision = await _readRevisionOn(connection);
+      final meta = await _readMetaOn(connection);
+      _loadedRevision = meta.revision;
+      _loadedSectionRevisions = meta.sectionRevisions;
       final hasState = await _hasNormalizedStateOn(connection);
       if (!hasState) return null;
 
-      final userRows = await connection.execute('''
-      SELECT
-        id, sort_order, full_name, email, phone, profile_photo_data_url,
-        name_changed_at, primary_role, status,
-        created_at, last_seen_at, password_hash, google_subject,
-        password_reset_hash,
-        password_reset_requested_at, password_reset_expires_at,
-        password_reset_attempts, activity_read_at, read_alert_ids,
-        star_trip_ids, followed_trip_ids
-      FROM piwibus_users
-      ORDER BY sort_order ASC, created_at DESC, id ASC
-    ''');
-      final users = userRows
-          .map((row) => _userFromRow(row.toColumnMap()))
-          .toList(growable: false);
+      final users = await _loadUsersOn(connection);
       final publicUsersById = <String, Map<String, dynamic>>{
         for (final user in users) _text(user['id']): _publicUser(user),
       };
-
-      final sessionRows = await connection.execute('''
-      SELECT
-        session_id, current_user_id, active_role, section, search_query,
-        selected_line_code, selected_trip_id, favorite_line_codes,
-        current_location, created_at, last_seen_at
-      FROM piwibus_sessions
-    ''');
-      final sessions = <String, Map<String, dynamic>>{};
-      for (final row in sessionRows) {
-        final map = row.toColumnMap();
-        final sessionId = _text(map['session_id']);
-        if (sessionId.isEmpty) continue;
-        final currentUserId = _text(map['current_user_id']);
-        sessions[sessionId] = <String, dynamic>{
-          'currentUser': publicUsersById[currentUserId],
-          'activeRole': _text(map['active_role']),
-          'section': _text(map['section']),
-          'searchQuery': _text(map['search_query']),
-          'selectedLineCode': _nullableText(map['selected_line_code']),
-          'selectedTripId': _nullableText(map['selected_trip_id']),
-          'favoriteLineCodes': _jsonStringList(map['favorite_line_codes']),
-          'currentLocation': _jsonMapOrNull(map['current_location']),
-          'createdAt': _iso(map['created_at']),
-          'lastSeenAt': _iso(map['last_seen_at']),
-        };
-      }
-
-      final messageItemRows = await connection.execute('''
-      SELECT
-        trip_id, message_id, message_order, author_name, role, content,
-        created_at, is_system
-      FROM piwibus_trip_messages
-      ORDER BY trip_id ASC, message_order ASC, created_at ASC, message_id ASC
-    ''');
-      final messagesByTripId = <String, List<Map<String, dynamic>>>{};
-      for (final row in messageItemRows) {
-        final map = row.toColumnMap();
-        final tripId = _text(map['trip_id']);
-        if (tripId.isEmpty) continue;
-        (messagesByTripId[tripId] ??= <Map<String, dynamic>>[])
-            .add(<String, dynamic>{
-              'id': _text(map['message_id']),
-              'tripId': tripId,
-              'authorName': _text(map['author_name']),
-              'role': _text(map['role']),
-              'content': _text(map['content']),
-              'createdAt': _iso(map['created_at']),
-              'isSystem': map['is_system'] == true,
-            });
-      }
-
-      final tripRows = await connection.execute('''
-      SELECT
-        id, sort_order, line_code, owner_id, owner_session_id, owner_name,
-        owner_photo_data_url, owner_role, status, started_at, last_updated_at,
-        progress, speed_kmh,
-        observers, max_observers, network_usage_bytes,
-        rating_average, rating_count, liked_by_actor_ids, note, live_location,
-        off_route_since, off_route_distance_meters, path,
-        origin_label, destination_label
-      FROM piwibus_trips
-      ORDER BY sort_order ASC, started_at DESC, id ASC
-    ''');
-      final trips = tripRows
-          .map((row) {
-            final map = row.toColumnMap();
-            final tripId = _text(map['id']);
-            return <String, dynamic>{
-              'id': tripId,
-              'line_code': _text(map['line_code']),
-              'owner_id': _text(map['owner_id']),
-              'owner_session_id': _text(map['owner_session_id']),
-              'owner_name': _text(map['owner_name']),
-              'owner_photo_data_url': _text(map['owner_photo_data_url']),
-              'owner_role': _text(map['owner_role']),
-              'status': _text(map['status']),
-              'startedAt': _iso(map['started_at']),
-              'lastUpdatedAt': _iso(map['last_updated_at']),
-              'progress': _double(map['progress']),
-              'speedKmh': _double(map['speed_kmh']),
-              'observers': _int(map['observers']),
-              'maxObservers': _int(map['max_observers']),
-              'networkUsageBytes': _int(map['network_usage_bytes']),
-              'ratingAverage': _double(map['rating_average']),
-              'ratingCount': _int(map['rating_count']),
-              'likedByActorIds':
-                  (map['liked_by_actor_ids'] as List?)?.cast<String>().toList(
-                    growable: false,
-                  ) ??
-                  const <String>[],
-              'note': _text(map['note']),
-              'liveLocation': _jsonMapOrNull(map['live_location']),
-              'offRouteSince': _iso(map['off_route_since']),
-              'offRouteDistanceMeters': map['off_route_distance_meters'] == null
-                  ? null
-                  : _double(map['off_route_distance_meters']),
-              'path': _jsonMapList(map['path']),
-              'originLabel': _text(map['origin_label']),
-              'destinationLabel': _text(map['destination_label']),
-              'messages':
-                  messagesByTripId[tripId] ?? const <Map<String, dynamic>>[],
-            };
-          })
-          .toList(growable: false);
-
-      final reportRows = await connection.execute('''
-      SELECT
-        id, sort_order, bus_number, line_code, line_label, reporter_id,
-        reporter_session_id, reporter_name, lat, lng, status, created_at, note, confidence,
-        reactions
-      FROM piwibus_reports
-      ORDER BY sort_order ASC, created_at DESC, id ASC
-    ''');
-      final reports = reportRows
-          .map((row) {
-            final map = row.toColumnMap();
-            return <String, dynamic>{
-              'id': _text(map['id']),
-              'busNumber': _text(map['bus_number']),
-              'lineCode': _text(map['line_code']),
-              'lineLabel': _text(map['line_label']),
-              'reporterId': _text(map['reporter_id']),
-              'reporterSessionId': _text(map['reporter_session_id']),
-              'reporterName': _text(map['reporter_name']),
-              'location': <String, dynamic>{
-                'lat': _double(map['lat']),
-                'lng': _double(map['lng']),
-              },
-              'status': _text(map['status']),
-              'createdAt': _iso(map['created_at']),
-              'note': _text(map['note']),
-              'confidence': _double(map['confidence']),
-              'reactions':
-                  _jsonMapOrNull(map['reactions']) ?? const <String, dynamic>{},
-            };
-          })
-          .toList(growable: false);
-
-      final tokenRows = await connection.execute('''
-      SELECT
-        id, sort_order, token, platform, session_id, user_id, status,
-        app_version, build_number, android_abi, sdk_int, is_64_bit_process,
-        device_model, created_at, last_seen_at
-      FROM piwibus_push_tokens
-      ORDER BY sort_order ASC, created_at DESC, id ASC
-    ''');
-      final pushTokens = tokenRows
-          .map((row) {
-            final map = row.toColumnMap();
-            return <String, dynamic>{
-              'id': _text(map['id']),
-              'token': _text(map['token']),
-              'platform': _text(map['platform']),
-              'sessionId': _text(map['session_id']),
-              'userId': _text(map['user_id']),
-              'status': _text(map['status']),
-              'appVersion': _text(map['app_version']),
-              'buildNumber': _text(map['build_number']),
-              'androidAbi': _text(map['android_abi']),
-              'sdkInt': _int(map['sdk_int']),
-              'is64BitProcess': map['is_64_bit_process'] == true,
-              'deviceModel': _text(map['device_model']),
-              'createdAt': _iso(map['created_at']),
-              'lastSeenAt': _iso(map['last_seen_at']),
-            };
-          })
-          .toList(growable: false);
-
-      final activityRows = await connection.execute('''
-      SELECT
-        position, title, subtitle, timestamp, icon_key, color_value,
-        audience_session_ids, audience_user_ids
-      FROM piwibus_activity
-      ORDER BY position ASC
-    ''');
-      final activity = activityRows
-          .map((row) {
-            final map = row.toColumnMap();
-            return <String, dynamic>{
-              'title': _text(map['title']),
-              'subtitle': _text(map['subtitle']),
-              'timestamp': _iso(map['timestamp']),
-              'iconKey': _text(map['icon_key']),
-              'colorValue': _int(map['color_value']),
-              'audienceSessionIds': _jsonStringList(
-                map['audience_session_ids'],
-              ),
-              'audienceUserIds': _jsonStringList(map['audience_user_ids']),
-            };
-          })
-          .toList(growable: false);
-
-      final messageRows = await connection.execute('''
-      SELECT
-        conversation_id, message_id, message_order, sender_id, sender_name,
-        body, sequence, update_revision, created_at, reply_to_message_id,
-        reply_to_sender_name, reply_to_excerpt, reactions, pinned_by, pinned_at,
-        attachment_data_url, attachment_mime_type
-      FROM piwibus_message_items
-      ORDER BY conversation_id ASC, sequence ASC, created_at ASC, message_id ASC
-    ''');
-      final messagesByConversationId = <String, List<Map<String, dynamic>>>{};
-      for (final row in messageRows) {
-        final map = row.toColumnMap();
-        final conversationId = _text(map['conversation_id']);
-        if (conversationId.isEmpty) continue;
-        (messagesByConversationId[conversationId] ??= <Map<String, dynamic>>[])
-            .add(<String, dynamic>{
-              'id': _text(map['message_id']),
-              'conversationId': conversationId,
-              'senderId': _text(map['sender_id']),
-              'senderName': _text(map['sender_name']),
-              'body': _text(map['body']),
-              'sequence': _int(map['sequence']),
-              'updateRevision': _int(map['update_revision']),
-              'createdAt': _iso(map['created_at']),
-              if (_text(map['reply_to_message_id']).isNotEmpty)
-                'replyTo': <String, dynamic>{
-                  'messageId': _text(map['reply_to_message_id']),
-                  'senderName': _text(map['reply_to_sender_name']),
-                  'excerpt': _text(map['reply_to_excerpt']),
-                },
-              'reactions':
-                  _jsonMapOrNull(map['reactions']) ?? const <String, dynamic>{},
-              'pinnedBy': _text(map['pinned_by']),
-              'pinnedAt': _iso(map['pinned_at']),
-              'attachmentDataUrl': _text(map['attachment_data_url']),
-              'attachmentMimeType': _text(map['attachment_mime_type']),
-            });
-      }
-
-      final messageConversationRows = await connection.execute('''
-      SELECT
-        id, sort_order, kind, participant_ids, trip_id, trip_owner_user_id,
-        message_revision,
-        title, subtitle,
-        last_message_preview, last_message_id, last_sender_id, message_cursor,
-        read_sequences, read_receipt_sequences, delivered_sequences,
-        created_at, updated_at
-      FROM piwibus_message_conversations
-      ORDER BY sort_order ASC, updated_at DESC, id ASC
-    ''');
-      final messageConversations = messageConversationRows
-          .map((row) {
-            final map = row.toColumnMap();
-            final conversationId = _text(map['id']);
-            return <String, dynamic>{
-              'id': conversationId,
-              'kind': _text(map['kind']),
-              'participantIds': _sqlStringList(map['participant_ids']),
-              'tripId': _text(map['trip_id']),
-              'tripOwnerUserId': _text(map['trip_owner_user_id']),
-              'messageRevision': _int(map['message_revision']),
-              'title': _text(map['title']),
-              'subtitle': _text(map['subtitle']),
-              'lastMessagePreview': _text(map['last_message_preview']),
-              'lastMessageId': _text(map['last_message_id']),
-              'lastSenderId': _text(map['last_sender_id']),
-              'messageCursor': _int(map['message_cursor']),
-              'readSequences':
-                  _jsonMapOrNull(map['read_sequences']) ??
-                  const <String, dynamic>{},
-              'readReceiptSequences':
-                  _jsonMapOrNull(map['read_receipt_sequences']) ??
-                  const <String, dynamic>{},
-              'deliveredSequences':
-                  _jsonMapOrNull(map['delivered_sequences']) ??
-                  const <String, dynamic>{},
-              'createdAt': _iso(map['created_at']),
-              'updatedAt': _iso(map['updated_at']),
-              'messages':
-                  messagesByConversationId[conversationId] ??
-                  const <Map<String, dynamic>>[],
-            };
-          })
-          .toList(growable: false);
+      final sessions = await _loadSessionsOn(connection, publicUsersById);
+      final trips = await _loadTripsOn(connection);
+      final reports = await _loadReportsOn(connection);
+      final pushTokens = await _loadPushTokensOn(connection);
+      final activity = await _loadActivityOn(connection);
+      final messageConversations = await _loadMessageConversationsOn(connection);
 
       final state = <String, dynamic>{
         'sessions': sessions,
@@ -783,6 +638,326 @@ class PostgresStatePersistence extends StatePersistence {
       _refreshFingerprintsFromState(state);
       return state;
     });
+  }
+
+  Future<List<Map<String, dynamic>>> _loadUsersOn(
+    Connection connection,
+  ) async {
+    final userRows = await connection.execute('''
+      SELECT
+        id, sort_order, full_name, email, phone, profile_photo_data_url,
+        name_changed_at, primary_role, status,
+        created_at, last_seen_at, password_hash, google_subject,
+        password_reset_hash,
+        password_reset_requested_at, password_reset_expires_at,
+        password_reset_attempts, activity_read_at, read_alert_ids,
+        star_trip_ids, followed_trip_ids
+      FROM piwibus_users
+      ORDER BY sort_order ASC, created_at DESC, id ASC
+    ''');
+    return userRows
+        .map((row) => _userFromRow(row.toColumnMap()))
+        .toList(growable: false);
+  }
+
+  Future<Map<String, Map<String, dynamic>>> _loadSessionsOn(
+    Connection connection,
+    Map<String, Map<String, dynamic>> publicUsersById,
+  ) async {
+    final sessionRows = await connection.execute('''
+      SELECT
+        session_id, current_user_id, active_role, section, search_query,
+        selected_line_code, selected_trip_id, favorite_line_codes,
+        current_location, created_at, last_seen_at
+      FROM piwibus_sessions
+    ''');
+    final sessions = <String, Map<String, dynamic>>{};
+    for (final row in sessionRows) {
+      final map = row.toColumnMap();
+      final sessionId = _text(map['session_id']);
+      if (sessionId.isEmpty) continue;
+      final currentUserId = _text(map['current_user_id']);
+      sessions[sessionId] = <String, dynamic>{
+        'currentUser': publicUsersById[currentUserId],
+        'activeRole': _text(map['active_role']),
+        'section': _text(map['section']),
+        'searchQuery': _text(map['search_query']),
+        'selectedLineCode': _nullableText(map['selected_line_code']),
+        'selectedTripId': _nullableText(map['selected_trip_id']),
+        'favoriteLineCodes': _jsonStringList(map['favorite_line_codes']),
+        'currentLocation': _jsonMapOrNull(map['current_location']),
+        'createdAt': _iso(map['created_at']),
+        'lastSeenAt': _iso(map['last_seen_at']),
+      };
+    }
+    return sessions;
+  }
+
+  Future<List<Map<String, dynamic>>> _loadTripsOn(
+    Connection connection,
+  ) async {
+    final messageItemRows = await connection.execute('''
+      SELECT
+        trip_id, message_id, message_order, author_name, role, content,
+        created_at, is_system
+      FROM piwibus_trip_messages
+      ORDER BY trip_id ASC, message_order ASC, created_at ASC, message_id ASC
+    ''');
+    final messagesByTripId = <String, List<Map<String, dynamic>>>{};
+    for (final row in messageItemRows) {
+      final map = row.toColumnMap();
+      final tripId = _text(map['trip_id']);
+      if (tripId.isEmpty) continue;
+      (messagesByTripId[tripId] ??= <Map<String, dynamic>>[]).add(<String, dynamic>{
+        'id': _text(map['message_id']),
+        'tripId': tripId,
+        'authorName': _text(map['author_name']),
+        'role': _text(map['role']),
+        'content': _text(map['content']),
+        'createdAt': _iso(map['created_at']),
+        'isSystem': map['is_system'] == true,
+      });
+    }
+
+    final tripRows = await connection.execute('''
+      SELECT
+        id, sort_order, line_code, owner_id, owner_session_id, owner_name,
+        owner_photo_data_url, owner_role, status, started_at, last_updated_at,
+        progress, speed_kmh,
+        observers, max_observers, network_usage_bytes,
+        rating_average, rating_count, liked_by_actor_ids, note, live_location,
+        off_route_since, off_route_distance_meters, path,
+        origin_label, destination_label
+      FROM piwibus_trips
+      ORDER BY sort_order ASC, started_at DESC, id ASC
+    ''');
+    return tripRows
+        .map((row) {
+          final map = row.toColumnMap();
+          final tripId = _text(map['id']);
+          return <String, dynamic>{
+            'id': tripId,
+            'line_code': _text(map['line_code']),
+            'owner_id': _text(map['owner_id']),
+            'owner_session_id': _text(map['owner_session_id']),
+            'owner_name': _text(map['owner_name']),
+            'owner_photo_data_url': _text(map['owner_photo_data_url']),
+            'owner_role': _text(map['owner_role']),
+            'status': _text(map['status']),
+            'startedAt': _iso(map['started_at']),
+            'lastUpdatedAt': _iso(map['last_updated_at']),
+            'progress': _double(map['progress']),
+            'speedKmh': _double(map['speed_kmh']),
+            'observers': _int(map['observers']),
+            'maxObservers': _int(map['max_observers']),
+            'networkUsageBytes': _int(map['network_usage_bytes']),
+            'ratingAverage': _double(map['rating_average']),
+            'ratingCount': _int(map['rating_count']),
+            'likedByActorIds':
+                (map['liked_by_actor_ids'] as List?)?.cast<String>().toList(
+                  growable: false,
+                ) ??
+                const <String>[],
+            'note': _text(map['note']),
+            'liveLocation': _jsonMapOrNull(map['live_location']),
+            'offRouteSince': _iso(map['off_route_since']),
+            'offRouteDistanceMeters': map['off_route_distance_meters'] == null
+                ? null
+                : _double(map['off_route_distance_meters']),
+            'path': _jsonMapList(map['path']),
+            'originLabel': _text(map['origin_label']),
+            'destinationLabel': _text(map['destination_label']),
+            'messages':
+                messagesByTripId[tripId] ?? const <Map<String, dynamic>>[],
+          };
+        })
+        .toList(growable: false);
+  }
+
+  Future<List<Map<String, dynamic>>> _loadReportsOn(
+    Connection connection,
+  ) async {
+    final reportRows = await connection.execute('''
+      SELECT
+        id, sort_order, bus_number, line_code, line_label, reporter_id,
+        reporter_session_id, reporter_name, lat, lng, status, created_at, note, confidence,
+        reactions
+      FROM piwibus_reports
+      ORDER BY sort_order ASC, created_at DESC, id ASC
+    ''');
+    return reportRows
+        .map((row) {
+          final map = row.toColumnMap();
+          return <String, dynamic>{
+            'id': _text(map['id']),
+            'busNumber': _text(map['bus_number']),
+            'lineCode': _text(map['line_code']),
+            'lineLabel': _text(map['line_label']),
+            'reporterId': _text(map['reporter_id']),
+            'reporterSessionId': _text(map['reporter_session_id']),
+            'reporterName': _text(map['reporter_name']),
+            'location': <String, dynamic>{
+              'lat': _double(map['lat']),
+              'lng': _double(map['lng']),
+            },
+            'status': _text(map['status']),
+            'createdAt': _iso(map['created_at']),
+            'note': _text(map['note']),
+            'confidence': _double(map['confidence']),
+            'reactions':
+                _jsonMapOrNull(map['reactions']) ?? const <String, dynamic>{},
+          };
+        })
+        .toList(growable: false);
+  }
+
+  Future<List<Map<String, dynamic>>> _loadPushTokensOn(
+    Connection connection,
+  ) async {
+    final tokenRows = await connection.execute('''
+      SELECT
+        id, sort_order, token, platform, session_id, user_id, status,
+        app_version, build_number, android_abi, sdk_int, is_64_bit_process,
+        device_model, created_at, last_seen_at
+      FROM piwibus_push_tokens
+      ORDER BY sort_order ASC, created_at DESC, id ASC
+    ''');
+    return tokenRows
+        .map((row) {
+          final map = row.toColumnMap();
+          return <String, dynamic>{
+            'id': _text(map['id']),
+            'token': _text(map['token']),
+            'platform': _text(map['platform']),
+            'sessionId': _text(map['session_id']),
+            'userId': _text(map['user_id']),
+            'status': _text(map['status']),
+            'appVersion': _text(map['app_version']),
+            'buildNumber': _text(map['build_number']),
+            'androidAbi': _text(map['android_abi']),
+            'sdkInt': _int(map['sdk_int']),
+            'is64BitProcess': map['is_64_bit_process'] == true,
+            'deviceModel': _text(map['device_model']),
+            'createdAt': _iso(map['created_at']),
+            'lastSeenAt': _iso(map['last_seen_at']),
+          };
+        })
+        .toList(growable: false);
+  }
+
+  Future<List<Map<String, dynamic>>> _loadActivityOn(
+    Connection connection,
+  ) async {
+    final activityRows = await connection.execute('''
+      SELECT
+        position, title, subtitle, timestamp, icon_key, color_value,
+        audience_session_ids, audience_user_ids
+      FROM piwibus_activity
+      ORDER BY position ASC
+    ''');
+    return activityRows
+        .map((row) {
+          final map = row.toColumnMap();
+          return <String, dynamic>{
+            'title': _text(map['title']),
+            'subtitle': _text(map['subtitle']),
+            'timestamp': _iso(map['timestamp']),
+            'iconKey': _text(map['icon_key']),
+            'colorValue': _int(map['color_value']),
+            'audienceSessionIds': _jsonStringList(map['audience_session_ids']),
+            'audienceUserIds': _jsonStringList(map['audience_user_ids']),
+          };
+        })
+        .toList(growable: false);
+  }
+
+  Future<List<Map<String, dynamic>>> _loadMessageConversationsOn(
+    Connection connection,
+  ) async {
+    final messageRows = await connection.execute('''
+      SELECT
+        conversation_id, message_id, message_order, sender_id, sender_name,
+        body, sequence, update_revision, created_at, reply_to_message_id,
+        reply_to_sender_name, reply_to_excerpt, reactions, pinned_by, pinned_at,
+        attachment_data_url, attachment_mime_type
+      FROM piwibus_message_items
+      ORDER BY conversation_id ASC, sequence ASC, created_at ASC, message_id ASC
+    ''');
+    final messagesByConversationId = <String, List<Map<String, dynamic>>>{};
+    for (final row in messageRows) {
+      final map = row.toColumnMap();
+      final conversationId = _text(map['conversation_id']);
+      if (conversationId.isEmpty) continue;
+      (messagesByConversationId[conversationId] ??= <Map<String, dynamic>>[])
+          .add(<String, dynamic>{
+            'id': _text(map['message_id']),
+            'conversationId': conversationId,
+            'senderId': _text(map['sender_id']),
+            'senderName': _text(map['sender_name']),
+            'body': _text(map['body']),
+            'sequence': _int(map['sequence']),
+            'updateRevision': _int(map['update_revision']),
+            'createdAt': _iso(map['created_at']),
+            if (_text(map['reply_to_message_id']).isNotEmpty)
+              'replyTo': <String, dynamic>{
+                'messageId': _text(map['reply_to_message_id']),
+                'senderName': _text(map['reply_to_sender_name']),
+                'excerpt': _text(map['reply_to_excerpt']),
+              },
+            'reactions':
+                _jsonMapOrNull(map['reactions']) ?? const <String, dynamic>{},
+            'pinnedBy': _text(map['pinned_by']),
+            'pinnedAt': _iso(map['pinned_at']),
+            'attachmentDataUrl': _text(map['attachment_data_url']),
+            'attachmentMimeType': _text(map['attachment_mime_type']),
+          });
+    }
+
+    final messageConversationRows = await connection.execute('''
+      SELECT
+        id, sort_order, kind, participant_ids, trip_id, trip_owner_user_id,
+        message_revision,
+        title, subtitle,
+        last_message_preview, last_message_id, last_sender_id, message_cursor,
+        read_sequences, read_receipt_sequences, delivered_sequences,
+        created_at, updated_at
+      FROM piwibus_message_conversations
+      ORDER BY sort_order ASC, updated_at DESC, id ASC
+    ''');
+    return messageConversationRows
+        .map((row) {
+          final map = row.toColumnMap();
+          final conversationId = _text(map['id']);
+          return <String, dynamic>{
+            'id': conversationId,
+            'kind': _text(map['kind']),
+            'participantIds': _sqlStringList(map['participant_ids']),
+            'tripId': _text(map['trip_id']),
+            'tripOwnerUserId': _text(map['trip_owner_user_id']),
+            'messageRevision': _int(map['message_revision']),
+            'title': _text(map['title']),
+            'subtitle': _text(map['subtitle']),
+            'lastMessagePreview': _text(map['last_message_preview']),
+            'lastMessageId': _text(map['last_message_id']),
+            'lastSenderId': _text(map['last_sender_id']),
+            'messageCursor': _int(map['message_cursor']),
+            'readSequences':
+                _jsonMapOrNull(map['read_sequences']) ??
+                const <String, dynamic>{},
+            'readReceiptSequences':
+                _jsonMapOrNull(map['read_receipt_sequences']) ??
+                const <String, dynamic>{},
+            'deliveredSequences':
+                _jsonMapOrNull(map['delivered_sequences']) ??
+                const <String, dynamic>{},
+            'createdAt': _iso(map['created_at']),
+            'updatedAt': _iso(map['updated_at']),
+            'messages':
+                messagesByConversationId[conversationId] ??
+                const <Map<String, dynamic>>[],
+          };
+        })
+        .toList(growable: false);
   }
 
   @override
@@ -804,11 +979,29 @@ class PostgresStatePersistence extends StatePersistence {
         return _bumpRevisionAndNotify(
           session,
           expectedRevision: _loadedRevision,
+          changedSections: _allSectionKeys,
         );
       },
       operation: 'save_state',
-      onSuccess: () => _refreshFingerprintsFromState(state),
+      onSuccess: () {
+        for (final key in _allSectionKeys) {
+          _loadedSectionRevisions[key] = _loadedRevision;
+        }
+        _refreshFingerprintsFromState(state);
+      },
     );
+  }
+
+  static List<String> _changedSectionsForBatch(StateMutationBatch batch) {
+    return <String>[
+      if (batch.users) 'users',
+      if (batch.sessions) 'sessions',
+      if (batch.trips) 'trips',
+      if (batch.reports) 'reports',
+      if (batch.pushTokens) 'pushTokens',
+      if (batch.activity) 'activity',
+      if (batch.messageConversations) 'messageConversations',
+    ];
   }
 
   @override
@@ -818,6 +1011,7 @@ class PostgresStatePersistence extends StatePersistence {
     bool priority = false,
   }) async {
     if (batch.isEmpty) return;
+    final changedSections = _changedSectionsForBatch(batch);
     await _withTransactionRetry(
       (session) async {
         await _checkStateRevision(session, expectedRevision: _loadedRevision);
@@ -849,6 +1043,7 @@ class PostgresStatePersistence extends StatePersistence {
         return _bumpRevisionAndNotify(
           session,
           expectedRevision: _loadedRevision,
+          changedSections: changedSections,
           outboxEvents: batch.outboxEvents,
         );
       },
@@ -865,7 +1060,12 @@ class PostgresStatePersistence extends StatePersistence {
           if (batch.outboxEvents.isNotEmpty) 'outbox_events',
         ],
       },
-      onSuccess: () => _refreshFingerprintsFromState(state, batch: batch),
+      onSuccess: () {
+        for (final key in changedSections) {
+          _loadedSectionRevisions[key] = _loadedRevision;
+        }
+        _refreshFingerprintsFromState(state, batch: batch);
+      },
       priority: priority,
     );
   }
@@ -997,6 +1197,33 @@ class PostgresStatePersistence extends StatePersistence {
     );
     if (result.isEmpty) return 0;
     return int.tryParse(result.first[0].toString()) ?? 0;
+  }
+
+  Future<({int revision, Map<String, int> sectionRevisions})> _readMetaOn(
+    Connection connection,
+  ) async {
+    final result = await connection.execute(
+      Sql.named(
+        'SELECT revision, section_revisions FROM piwibus_meta WHERE id = @id',
+      ),
+      parameters: const <String, Object?>{'id': _stateId},
+    );
+    if (result.isEmpty) {
+      return (revision: 0, sectionRevisions: <String, int>{});
+    }
+    final row = result.first;
+    final revision = int.tryParse(row[0].toString()) ?? 0;
+    final rawSections = _jsonMapOrNull(row[1]) ?? const <String, dynamic>{};
+    final sectionRevisions = <String, int>{};
+    for (final entry in rawSections.entries) {
+      final parsed = entry.value is int
+          ? entry.value as int
+          : int.tryParse(entry.value.toString());
+      if (parsed != null) {
+        sectionRevisions[entry.key] = parsed;
+      }
+    }
+    return (revision: revision, sectionRevisions: sectionRevisions);
   }
 
   Future<Map<String, dynamic>?> _loadLegacyState() {
@@ -1799,12 +2026,20 @@ class PostgresStatePersistence extends StatePersistence {
   Future<int> _bumpRevisionAndNotify(
     TxSession session, {
     required int expectedRevision,
+    List<String> changedSections = const <String>[],
     List<StateOutboxEvent> outboxEvents = const <StateOutboxEvent>[],
   }) async {
     final result = await session.execute(
       Sql.named('''
         UPDATE piwibus_meta
         SET revision = revision + 1,
+          section_revisions = COALESCE(section_revisions, '{}'::jsonb) || COALESCE(
+            (
+              SELECT jsonb_object_agg(k, revision + 1)
+              FROM jsonb_array_elements_text(CAST(@changed_sections AS jsonb)) AS k
+            ),
+            '{}'::jsonb
+          ),
           updated_at = now()
         WHERE id = @id AND revision = @expectedRevision
         RETURNING revision
@@ -1812,6 +2047,7 @@ class PostgresStatePersistence extends StatePersistence {
       parameters: <String, Object?>{
         'id': _stateId,
         'expectedRevision': expectedRevision,
+        'changed_sections': jsonEncode(changedSections),
       },
     );
     if (result.isEmpty) {
@@ -3030,6 +3266,16 @@ class PostgresStatePersistence extends StatePersistence {
         '''
         ALTER TABLE piwibus_reports
         ADD COLUMN IF NOT EXISTS reactions jsonb NOT NULL DEFAULT '{}'::jsonb
+        ''',
+      ],
+    );
+    await _applyMigration(
+      connection,
+      version: 26,
+      statements: const <String>[
+        '''
+        ALTER TABLE piwibus_meta
+        ADD COLUMN IF NOT EXISTS section_revisions jsonb NOT NULL DEFAULT '{}'::jsonb
         ''',
       ],
     );

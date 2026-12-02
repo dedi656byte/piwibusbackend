@@ -11,9 +11,10 @@ class RedisOutboxRelay {
     required this.logger,
     this.onPublished,
     this.onFailure,
-  });
+    Duration pollInterval = defaultPollInterval,
+  }) : _pollInterval = pollInterval;
 
-  static const Duration _pollInterval = Duration(seconds: 1);
+  static const Duration defaultPollInterval = Duration(seconds: 30);
   static const Duration _leaseDuration = Duration(seconds: 30);
   static const int _batchSize = 50;
 
@@ -22,9 +23,11 @@ class RedisOutboxRelay {
   final OpsLogger logger;
   final void Function()? onPublished;
   final void Function()? onFailure;
+  final Duration _pollInterval;
 
   Timer? _timer;
   Future<void>? _drainInFlight;
+  bool _drainAgain = false;
   bool _closed = false;
   DateTime? _lastPruneAt;
 
@@ -35,8 +38,18 @@ class RedisOutboxRelay {
     _startDrain();
   }
 
+  void wakeUp() {
+    if (_closed) return;
+    if (_drainInFlight != null) {
+      _drainAgain = true;
+      return;
+    }
+    _startDrain();
+  }
+
   Future<void> close() async {
     _closed = true;
+    _drainAgain = false;
     _timer?.cancel();
     _timer = null;
     await _drainInFlight;
@@ -49,6 +62,10 @@ class RedisOutboxRelay {
     unawaited(
       drain.whenComplete(() {
         if (identical(_drainInFlight, drain)) _drainInFlight = null;
+        if (_drainAgain && !_closed) {
+          _drainAgain = false;
+          _startDrain();
+        }
       }),
     );
   }
