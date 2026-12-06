@@ -12,28 +12,49 @@
     <main class="app-shell">
       <section id="loginView" class="login-view">
         <div class="login-panel">
-          <div class="brand-mark">
-            <span class="brand-bus">🚌</span>
+          <section class="login-intro" aria-labelledby="loginBrandTitle">
+            <div class="brand-mark" aria-hidden="true">
+              <span class="brand-bus">P</span>
+            </div>
+            <div class="login-copy">
+              <h1 id="loginBrandTitle">Piwibus Admin</h1>
+              <p>Supervision temps réel, modération et statistiques métier.</p>
+            </div>
+            <div class="login-lines" aria-hidden="true">
+              <svg viewBox="0 0 420 150" preserveAspectRatio="xMidYMid slice">
+                <path d="M-20 116C72 103 85 43 159 56s86 66 154 32 59-50 136-61" fill="none" stroke="#D62828" stroke-width="4" stroke-linecap="round" />
+                <path d="M-16 30c80 10 111 82 173 75s90-80 150-61 73 62 136 64" fill="none" stroke="#F2B600" stroke-width="3" stroke-linecap="round" stroke-dasharray="7 7" />
+                <g fill="#fff" stroke="#D62828" stroke-width="3">
+                  <circle cx="159" cy="56" r="6" />
+                  <circle cx="313" cy="88" r="6" />
+                </g>
+                <g fill="#fff" stroke="#F2B600" stroke-width="3">
+                  <circle cx="157" cy="105" r="5" />
+                  <circle cx="307" cy="44" r="5" />
+                </g>
+              </svg>
+            </div>
+          </section>
+          <div class="login-form-panel">
+            <h2>Se connecter</h2>
+            <form id="loginForm" class="stack">
+              <label>
+                Email administrateur
+                <input id="emailInput" type="email" autocomplete="username" required />
+              </label>
+              <label>
+                Mot de passe
+                <input
+                  id="passwordInput"
+                  type="password"
+                  autocomplete="current-password"
+                  required
+                />
+              </label>
+              <button type="submit">Se connecter</button>
+              <output id="loginError" class="error-text"></output>
+            </form>
           </div>
-          <h1>Piwibus Admin</h1>
-          <p>Supervision temps réel, modération et statistiques métier.</p>
-          <form id="loginForm" class="stack">
-            <label>
-              Email administrateur
-              <input id="emailInput" type="email" autocomplete="username" required />
-            </label>
-            <label>
-              Mot de passe
-              <input
-                id="passwordInput"
-                type="password"
-                autocomplete="current-password"
-                required
-              />
-            </label>
-            <button type="submit">Se connecter</button>
-            <output id="loginError" class="error-text"></output>
-          </form>
         </div>
       </section>
 
@@ -41,7 +62,7 @@
         <!-- SIDEBAR NAVIGATION -->
         <aside class="sidebar" aria-label="Navigation latérale admin">
           <div class="sidebar-brand">
-            <div class="sidebar-brand-icon">🚌</div>
+            <div class="sidebar-brand-icon" aria-hidden="true">P</div>
             <div>
               <div class="sidebar-brand-name">Piwibus</div>
               <div class="sidebar-brand-sub">Console Admin</div>
@@ -51,35 +72,35 @@
           <div class="sidebar-section">Opérations</div>
           <nav class="tabs" aria-label="Sections admin">
             <button class="tab is-active" data-target="overviewPanel">
-              <span class="tab-icon">⊞</span>
+              <span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5" /><rect x="13.5" y="3.5" width="7" height="7" rx="1.5" /><rect x="3.5" y="13.5" width="7" height="7" rx="1.5" /><rect x="13.5" y="13.5" width="7" height="7" rx="1.5" /></svg></span>
               <span>Dashboard</span>
             </button>
             <button class="tab" data-target="mapPanel">
-              <span class="tab-icon">🗺</span>
+              <span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m3.5 6 5-2.5 7 2.5 5-2.5v14l-5 2.5-7-2.5-5 2.5z" /><path d="M8.5 3.5v14m7-11.5v14" /><circle cx="12" cy="10" r="1.6" /></svg></span>
               <span>Carte</span>
             </button>
             <button class="tab" data-target="tripsPanel">
-              <span class="tab-icon">▶</span>
+              <span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.5" /><path d="m10 8.5 5 3.5-5 3.5z" /></svg></span>
               <span>Trajets live</span>
             </button>
 
             <div class="sidebar-section" style="margin-top: 8px;">Modération</div>
             <button class="tab" data-target="usersPanel">
-              <span class="tab-icon">👤</span>
+              <span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="9" cy="8" r="3.2" /><path d="M3.5 19a5.5 5.5 0 0 1 11 0m1.5-13a3.1 3.1 0 0 1 0 6m1 2.5a4.6 4.6 0 0 1 3.5 4.5" /></svg></span>
               <span>Utilisateurs</span>
             </button>
             <button class="tab" data-target="reportsPanel">
-              <span class="tab-icon">⚠</span>
+              <span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3.5 21 20H3z" /><path d="M12 9v4.5m0 3h.01" /></svg></span>
               <span>Alertes</span>
             </button>
 
             <div class="sidebar-section" style="margin-top: 8px;">Catalogue</div>
             <button class="tab" data-target="catalogPanel">
-              <span class="tab-icon">≡</span>
+              <span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 5.5h16M4 12h16M4 18.5h16" /><circle cx="7" cy="5.5" r="1.2" fill="currentColor" /><circle cx="16.5" cy="12" r="1.2" fill="currentColor" /><circle cx="10" cy="18.5" r="1.2" fill="currentColor" /></svg></span>
               <span>Lignes & calques</span>
             </button>
             <button class="tab" data-target="eventsPanel">
-              <span class="tab-icon">◷</span>
+              <span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.5" /><path d="M12 7v5l3.2 2" /></svg></span>
               <span>Événements</span>
             </button>
           </nav>
@@ -99,7 +120,6 @@
         <div class="main-col">
           <header class="topbar">
             <div>
-              <p class="eyebrow">Piwibus Operations</p>
               <h1>Console admin</h1>
             </div>
             <div class="topbar-actions">

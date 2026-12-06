@@ -510,7 +510,7 @@ function updateDoughnutChart(canvasId, label, { labels, values, colors }) {
           data: values.map((v) => Number(v || 0)),
           backgroundColor: colors.slice(0, labels.length),
           borderWidth: 2,
-          borderColor: "var(--surface, #ffffff)",
+          borderColor: "#ffffff",
         },
       ],
     },

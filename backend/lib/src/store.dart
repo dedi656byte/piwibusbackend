@@ -2560,7 +2560,7 @@ class PiwibusStore {
         (appVersion.length > 32 ||
             !RegExp(r'^\d+\.\d+\.\d+(?:\+\d+)?$').hasMatch(appVersion))) {
       throw StateError(
-        'Version invalide. Utilisez le format 8.42.0 ou 8.42.0+3075.',
+        'Version invalide. Utilisez le format 8.42.0 ou 8.42.0+3076.',
       );
     }
     final text = isAppUpdate
